@@ -501,6 +501,81 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
   return null;
 }
 
+/** The board's headline figures, for the summary the program prints. */
+export interface BoardSummaryStats {
+  total_implied_usd: number;
+  median_implied_usd: number;
+  growers: number;
+  top_category: string | null;
+  top_category_rows: number;
+}
+
+/** The board's headline figures: total and median implied value, growers, top category. */
+export function summarizeBoard(board: BoardRow[]): BoardSummaryStats {
+  const total = board.reduce((sum, row) => sum + row.implied_value_usd, 0);
+  const middle = board[Math.floor(board.length / 2)];
+  const growers = board.filter((row) => (row.change_7d ?? 0) > 0).length;
+  const byCategory = new Map<string, number>();
+  for (const row of board) {
+    const key = row.category ?? 'uncategorised';
+    byCategory.set(key, (byCategory.get(key) ?? 0) + 1);
+  }
+  let topCategory: string | null = null;
+  let topCategoryRows = 0;
+  for (const [key, count] of byCategory) {
+    if (count > topCategoryRows) {
+      topCategory = key;
+      topCategoryRows = count;
+    }
+  }
+  return {
+    total_implied_usd: total,
+    median_implied_usd: middle === undefined ? 0 : middle.implied_value_usd,
+    growers,
+    top_category: topCategory,
+    top_category_rows: topCategoryRows,
+  };
+}
+
+/** The top `n` rows of one category, strongest first. */
+export function topByCategory(board: BoardRow[], category: string, n: number): BoardRow[] {
+  return board.filter((row) => row.category === category).slice(0, Math.max(0, n));
+}
+
+/** A tiny synthetic snapshot, just enough to exercise the model end to end. */
+function testSnapshot(): Snapshot {
+  const protocols: SnapshotProtocol[] = [
+    { slug: 'alpha-lend', name: 'Alpha Lend', category: 'Lending', chains: ['Ethereum'], tvl_usd: 120_000_000, change_7d: 12, mcap_usd: null, listed_at: '2024-01-15', gecko_id: null, symbol: null },
+    { slug: 'beta-dex', name: 'Beta Dex', category: 'Dexs', chains: ['Base'], tvl_usd: 40_000_000, change_7d: -5, mcap_usd: null, listed_at: '2023-06-01', gecko_id: null, symbol: null },
+    { slug: 'gamma-stable', name: 'Gamma Stable', category: 'Stablecoins', chains: ['Solana'], tvl_usd: 30_000_000, change_7d: 0, mcap_usd: null, listed_at: null, gecko_id: null, symbol: null },
+    { slug: 'delta-live', name: 'Delta Live', category: 'Dexs', chains: ['Ethereum'], tvl_usd: 200_000_000, change_7d: 3, mcap_usd: 50_000_000, listed_at: '2022-01-01', gecko_id: 'delta', symbol: 'DLT' },
+  ];
+  return { as_of: '2026-11-14', source: 'self-test', floor_usd: 50_000_000, protocols, watchlist: ['alpha-lend'] };
+}
+
+/**
+ * The model's self-test: build a board from the synthetic snapshot and check
+ * every invariant the gate checks. Returns the failures, empty when it passes.
+ */
+export function modelSelfTest(): string[] {
+  const failures: string[] = [];
+  const snapshot = testSnapshot();
+  const { board, radar } = buildRadar(snapshot);
+  if (board.length !== 3) failures.push(`board has ${board.length} rows, expected 3 pre-token protocols`);
+  if (board[0]?.slug !== 'alpha-lend') failures.push(`rank 1 is ${board[0]?.slug ?? 'missing'}, expected alpha-lend`);
+  if (radar.live.length !== 1 || radar.live[0]?.slug !== 'delta-live') failures.push('live set is not the one token-bearing protocol');
+  const issue = boardIssue(board, snapshot);
+  if (issue !== null) failures.push(`boardIssue: ${issue}`);
+  const stats = summarizeBoard(board);
+  if (stats.total_implied_usd <= 0) failures.push('summary total is not positive');
+  if (stats.top_category === null) failures.push('summary names no top category');
+  if (topByCategory(board, 'Lending', 1)[0]?.slug !== 'alpha-lend') failures.push('topByCategory misses alpha-lend');
+  const first = snapshot.protocols[0]!;
+  const steps = board[0] === undefined ? [] : farmSteps(first, board[0].age_days);
+  if (steps.length !== 7) failures.push(`farm plan has ${steps.length} steps, expected 7`);
+  return failures;
+}
+
 /** A compact data.js: the dashboard's whole dataset as one script, no fetch and no network. */
 export function dataScript(radar: RadarData): string {
   return `window.RADAR=${JSON.stringify(radar)};\n`;
